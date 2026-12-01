@@ -28,6 +28,13 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
 
 
 def main() -> int:
+    # The CI console on Windows is cp1252: printing captured output with characters like
+    # "═" or "✓" would crash this test (not the app), so never fail on printing.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     app = Path(sys.argv[1]).resolve()
     expect_hackrf = "--expect-hackrf" in sys.argv
     exe = app / ("rfstudio-cli.exe" if os.name == "nt" else "rfstudio-cli")

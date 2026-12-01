@@ -234,6 +234,15 @@ OPTION3_INVERSE_TX_WAIT_SEC = 0.5
 # the next hop, across the device band splits below (not limited to 400-800).
 # False = classic sequential: listen, then TX inverse, only inside AUTO_BAND.
 OPTION3_OVERLAP_RX_TX = False
+# Simple band-split switch for 2 HackRFs (no 4-antenna wiring).
+# True  : device 0 = 400-2000, device 1 = 2000-6000; TX on one while RX on the other.
+# False : ignore band splits; just keep >= OPTION3_MIN_TX_RX_SEPARATION_MHZ between TX and RX.
+OPTION3_USE_BAND_SPLITS = True
+
+# True  = use DEVICE_BAND_SPLITS to assign radios to fixed ranges.
+# False = ignore fixed ranges; auto-organize so simultaneous TX/RX stay at least
+#         OPTION3_MIN_TX_RX_SEPARATION_MHZ apart (default 100 MHz).
+USE_DEVICE_BAND_SPLITS = True
 
 # Editable band ownership by detection index (no serial needed).
 # index 0 = first HackRF found, index 1 = second, etc.
@@ -1320,8 +1329,10 @@ def option3_real_time_inverse_rx_tx(all_hops, num_hackrfs):
         log(f"Option 3 sequential complete: live={live_ok} fallback={fallback_ok}")
         return
 
-    # ---- Overlapped daisy-chain across configured band splits ----
-    log("Option 3 overlap: daisy-chain RX/TX across band splits")
+    # ---- Overlapped daisy-chain ----
+    use_splits = OPTION3_USE_BAND_SPLITS
+    log(f"Option 3 overlap: band splits {'ON' if use_splits else 'OFF'} "
+        f"(min sep {OPTION3_MIN_TX_RX_SEPARATION_MHZ:.0f} MHz)")
     for split in DEVICE_BAND_SPLITS:
         idx = int(split.get("index", 0))
         if idx < num_hackrfs:
@@ -1334,7 +1345,11 @@ def option3_real_time_inverse_rx_tx(all_hops, num_hackrfs):
         mhz = hop["hz"] / 1e6
         if not _should_invert(hop.get("modulation")):
             continue
-        owner = _device_for_mhz(mhz, num_hackrfs)
+        if USE_DEVICE_BAND_SPLITS:
+            owner = _device_for_mhz(mhz, num_hackrfs)
+        else:
+            # Auto-organize: alternate devices; separation enforced later
+            owner = HACKRF_SERIALS[len(work) % num_hackrfs]
         if owner is None:
             continue
         work.append((hop, owner))
