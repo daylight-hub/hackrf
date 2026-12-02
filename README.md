@@ -157,7 +157,8 @@ Errors a restart can't fix, such as a syntax error or a missing package, stop th
 
 **Stopping cleanly:** Stop sends Ctrl+C on Linux and an equivalent stop request on Windows. Your script gets a `KeyboardInterrupt`, so its `finally:` / `except KeyboardInterrupt:` code runs (for example, switching the transmitter off) before it's force-closed.
 
-**pyhackrf2 fixes:** the app patches two bugs in pyhackrf2 1.0.x when your script imports it, without changing the installed package:
+**pyhackrf2 fixes:** the app patches three bugs in pyhackrf2 1.0.x when your script imports it, without changing the installed package:
+- **Transmit** pointed the HackRF's TX buffer at a temporary that was freed before the USB thread read it. On Linux it usually survived; on Windows it reliably crashed (`access violation`) and transmit fell back to `hackrf_transfer`. It now copies samples into the buffer libhackrf provides, so `sdr.transmit()` / `start_tx()` work the same on Windows as on Linux.
 - `read_samples()` returned samples with a constant offset and busy-waited at 100% CPU. It now returns IQ scaled to ±1, like `hackrf_transfer` data.
 - Reading `lna_gain` crashed with a RecursionError.
 

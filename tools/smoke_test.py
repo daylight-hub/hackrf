@@ -143,6 +143,29 @@ def main() -> int:
             failures.append("supervised run: Stop did not let the script run its cleanup")
         print("\n".join("   | " + g for g in got[:12]), flush=True)
 
+    # The pyhackrf2 transmit fix (crashes Windows without it): the shipped callback must copy
+    # into libhackrf's own buffer, never replace the pointer or exceed buffer_length. Checked
+    # here with a fake transfer, so it runs on Windows CI without a HackRF.
+    tx_check = (
+        "import ctypes\n"
+        "from pyhackrf2 import HackRF\n"
+        "from pyhackrf2.cinterface import lib_hackrf_transfer\n"
+        "sdr = HackRF.__new__(HackRF)\n"
+        "sdr.buffer = bytearray(bytes(range(256)) * 8)\n"
+        "buf = (ctypes.c_byte * 100)()\n"
+        "addr = ctypes.addressof(buf)\n"
+        "t = lib_hackrf_transfer()\n"
+        "t.buffer = ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte))\n"
+        "t.buffer_length = 100\n"
+        "rc = sdr._tx_callback(ctypes.pointer(t))\n"
+        "assert ctypes.addressof(t.buffer.contents) == addr, 'pointer replaced'\n"
+        "assert t.valid_length == 100 and rc == 0\n"
+        "assert bytes(bytearray(buf)) == bytes(range(100))\n"
+        "print('TX_FIX_OK')\n")
+    res = run([str(exe), "-c", tx_check])
+    if "TX_FIX_OK" not in res.stdout:
+        failures.append("pyhackrf2 transmit fix missing (TX would crash on Windows)")
+
     res = run([str(exe), "-m", "pip", "install", "numpy", "scipy"])
     if res.returncode != 0 or "already satisfied: scipy" not in res.stdout:
         failures.append("pip emulation does not report bundled numpy/scipy")

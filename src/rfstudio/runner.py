@@ -125,10 +125,17 @@ def _patch_pyhackrf2(mod: types.ModuleType) -> None:
       1+1j), giving a constant DC offset and wrong power; it also busy-waited at
       100% CPU. Samples are now scaled to [-1, 1) exactly like hackrf_transfer data.
     * the `lna_gain` getter returned itself -> RecursionError.
+    * `_tx_callback()` pointed the HackRF's transmit buffer at a temporary Python
+      bytearray that is freed the moment the callback returns, so the USB thread
+      then read freed memory. On Linux that usually survives by luck; on Windows
+      it reliably crashes ("access violation") and the transmit fails. It now
+      copies the samples into the buffer libhackrf provides (and never writes
+      past buffer_length), which is the contract libhackrf's TX callback expects.
     """
     hackrf_cls = getattr(mod, "HackRF", None)
     if hackrf_cls is None or getattr(hackrf_cls, "_rfstudio_patched", False):
         return
+    import ctypes
     import time
 
     try:
@@ -136,6 +143,26 @@ def _patch_pyhackrf2(mod: types.ModuleType) -> None:
     except ImportError:  # pragma: no cover - pyhackrf2 requires numpy anyway
         return
     mode_off = mod.TransceiverMode.HACKRF_TRANSCEIVER_MODE_OFF
+
+    def _tx_callback(self, hackrf_transfer) -> int:  # type: ignore[no-untyped-def]
+        transfer = hackrf_transfer.contents
+        cap = transfer.buffer_length
+        if cap <= 0:  # defensive: libhackrf always sets this
+            cap = len(self.buffer)
+        chunk = self.buffer[:cap]
+        self.buffer = self.buffer[cap:]
+        n = len(chunk)
+        if n:
+            # copy into libhackrf's own, still-alive buffer - do NOT replace the pointer
+            ctypes.memmove(transfer.buffer, bytes(chunk), n)
+        transfer.valid_length = n
+        if not len(self.buffer):
+            self._transceiver_mode = mode_off
+            self._bias_tee_on = False
+            return 1
+        return 0
+
+    hackrf_cls._tx_callback = _tx_callback
 
     def read_samples(self, num_samples: int = 131072):  # type: ignore[no-untyped-def]
         if not num_samples:

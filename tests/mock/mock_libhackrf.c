@@ -122,8 +122,48 @@ int hackrf_stop_rx(void *d) {
     return 0;
 }
 
-int hackrf_start_tx(void *d, hackrf_sample_block_cb_fn cb, void *ctx) { return hackrf_start_rx(d, cb, ctx); }
-int hackrf_stop_tx(void *d) { return hackrf_stop_rx(d); }
+/* Real TX emulation: hand the callback our buffer, then read valid_length bytes
+ * back AFTER it returns - exactly as libhackrf's USB thread does. This reads the
+ * memory the callback left behind, which is where the Windows crash happens if a
+ * callback points the buffer at a freed temporary instead of filling ours. */
+#define MOCK_TX_BUFSZ 262144
+static unsigned char g_tx_buf[MOCK_TX_BUFSZ];
+static unsigned char g_tx_capture[8 * 1024 * 1024];
+static int g_tx_captured = 0;
+
+int hackrf_start_tx(void *d, hackrf_sample_block_cb_fn cb, void *ctx) {
+    g_tx_captured = 0;
+    for (int i = 0; i < 1000000; i++) {
+        memset(g_tx_buf, 0xEE, sizeof(g_tx_buf));  /* poison: stale reads show up */
+        hackrf_transfer t;
+        t.device = d;
+        t.buffer = g_tx_buf;
+        t.buffer_length = (int)sizeof(g_tx_buf);
+        t.valid_length = 0;
+        t.rx_ctx = NULL;
+        t.tx_ctx = ctx;
+        int r = cb(&t);
+        int n = t.valid_length;
+        if (n < 0 || n > (int)sizeof(g_tx_buf))   /* a well-behaved callback never exceeds buffer_length */
+            n = 0;
+        if (n > 0 && g_tx_captured + n <= (int)sizeof(g_tx_capture)) {
+            memcpy(g_tx_capture + g_tx_captured, t.buffer, (size_t)n);
+            g_tx_captured += n;
+        }
+        if (r != 0)
+            break;
+    }
+    return 0;
+}
+
+int hackrf_get_tx_capture(unsigned char *out, int max) {
+    int n = g_tx_captured < max ? g_tx_captured : max;
+    if (n > 0)
+        memcpy(out, g_tx_capture, (size_t)n);
+    return g_tx_captured;
+}
+
+int hackrf_stop_tx(void *d) { (void)d; return 0; }
 int hackrf_init_sweep(void *d, const uint16_t *f, int n, uint32_t b, uint32_t w, uint32_t o, int s) {
     (void)d; (void)f; (void)n; (void)b; (void)w; (void)o; (void)s;
     return 0;

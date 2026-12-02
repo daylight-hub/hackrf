@@ -425,3 +425,50 @@ def test_progress_lines_with_carriage_returns(tmp_path):
     assert _wait(lambda: not sup.is_active)
     texts = [t for t, _ in lines if not t.startswith("[rfstudio]")]
     assert texts == ["scanning 0", "scanning 1", "scanning 2", "done"]
+
+
+# ------------------------------------------------- pyhackrf2 transmit (Windows crash)
+
+def test_pyhackrf2_transmit_fills_buffer(mock_lib, tmp_path):
+    """The fixed _tx_callback copies samples into libhackrf's buffer (no use-after-free),
+    so a known pattern transmits byte-for-byte. The mock reads the buffer AFTER the
+    callback returns - the exact condition that access-violations on Windows."""
+    out = run_with_mock(mock_lib, tmp_path, (
+        "import ctypes\n"
+        "from pyhackrf2 import HackRF, cinterface\n"
+        "sdr = HackRF()\n"
+        "pattern = bytes(((i * 7 + 3) & 0xFF) for i in range(300000))\n"  # spans several TX buffers
+        "sdr.buffer = bytearray(pattern)\n"
+        "sdr.start_tx()\n"
+        "lib = cinterface.libhackrf\n"
+        "lib.hackrf_get_tx_capture.restype = ctypes.c_int\n"
+        "lib.hackrf_get_tx_capture.argtypes = [ctypes.c_char_p, ctypes.c_int]\n"
+        "cap = ctypes.create_string_buffer(len(pattern) + 16)\n"
+        "got = lib.hackrf_get_tx_capture(cap, len(pattern) + 16)\n"
+        "print('RESULT', got, cap.raw[:got] == pattern)\n"))
+    assert out.returncode == 0, out.stderr
+    assert f"RESULT {300000} True" in out.stdout
+
+
+def test_tx_callback_preserves_libhackrf_buffer(mock_lib, tmp_path):
+    """Lower-level guard: the callback must fill the provided buffer, never replace the
+    pointer, and never write past buffer_length (this is what breaks on Windows)."""
+    out = run_with_mock(mock_lib, tmp_path, (
+        "import ctypes\n"
+        "from pyhackrf2 import HackRF\n"
+        "from pyhackrf2.cinterface import lib_hackrf_transfer\n"
+        "sdr = HackRF.__new__(HackRF)\n"
+        "sdr.buffer = bytearray(b'ABCDEFG')\n"
+        "buf = (ctypes.c_byte * 4)()\n"
+        "addr = ctypes.addressof(buf)\n"
+        "t = lib_hackrf_transfer()\n"
+        "t.buffer = ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte))\n"
+        "t.buffer_length = 4\n"
+        "rc = sdr._tx_callback(ctypes.pointer(t))\n"
+        "assert ctypes.addressof(t.buffer.contents) == addr, 'pointer was replaced'\n"
+        "assert 0 <= t.valid_length <= 4, t.valid_length\n"
+        "assert bytes(bytearray(buf)) == b'ABCD', bytes(bytearray(buf))\n"
+        "assert rc == 0 and bytes(sdr.buffer) == b'EFG'\n"
+        "print('CALLBACK OK')\n"))
+    assert out.returncode == 0, out.stderr
+    assert "CALLBACK OK" in out.stdout
